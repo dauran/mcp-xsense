@@ -1,0 +1,137 @@
+# mcp-xsense
+
+A small, local [MCP](https://modelcontextprotocol.io) server for **X-Sense Home Security** devices, built on the cloud backend of the X-Sense mobile app.
+
+The focus is the **thermo-hygrometers** (STH51, STH0A, STH0B behind an SBS50 base station): an AI assistant (Claude Desktop, Claude Code, Cursor…) can list your devices, read live temperature and humidity, and browse their history.
+
+> ⚠️ The X-Sense cloud API is **undocumented**. This server builds on the reverse-engineering work of [python-xsense](https://github.com/theosnel/python-xsense) (see [`docs/xsense-api.md`](docs/xsense-api.md)), and the history endpoint's format is still being mapped. It may break when X-Sense changes its backend.
+
+## Why it's light
+
+- Single static Rust binary, no runtime to install, no AWS SDK: the Cognito SRP login and SigV4 signing are ~300 lines of hand-written code.
+- stdio transport: no open port, and the MCP client manages the process lifecycle.
+- Single-threaded Tokio runtime, 0 % CPU while idle (it blocks on stdin).
+- No background polling: each tool call makes a few HTTPS requests, and that's it.
+
+## Install
+
+Requires a Rust toolchain (`rustup`).
+
+```sh
+cargo install --git https://github.com/dauran/mcp-xsense
+# → ~/.cargo/bin/mcp-xsense
+```
+
+Or from a clone: `cargo build --release` → `target/release/mcp-xsense`.
+
+## Account
+
+Logging in from another client can sign the X-Sense app out, so **use a secondary account**: create it in the X-Sense app, then share your devices with it from your main account.
+
+The server logs in with AWS Cognito SRP (the password itself is never sent), keeps the token in memory and logs in again when it expires.
+
+**macOS (recommended): keychain.** Store the password once:
+
+```sh
+security add-generic-password -s mcp-xsense -a you+ha@example.com -w
+# prompts for the password
+```
+
+Then only `XSENSE_ACCOUNT` is needed in the client config: no secret in any JSON file. Elsewhere, set `XSENSE_PASSWORD`.
+
+Check the setup from a terminal:
+
+```sh
+XSENSE_ACCOUNT=you+ha@example.com mcp-xsense --check
+# ok: logged in, 1 house(s)
+# {"houses":[{"name":"Maison","stations":[{"name":"Base","type":"SBS50",…}]}]}
+# {"device":"Salon","temperature":20.4,"humidity_pct":52.0,…}
+# {"dataList":[…],"lastTime":"…","nextToken":"…"}     ← raw history page
+```
+
+## Client configuration
+
+### Claude Code
+
+```sh
+claude mcp add xsense --scope user \
+  -e XSENSE_ACCOUNT=you+ha@example.com \
+  -- ~/.cargo/bin/mcp-xsense
+```
+
+### Claude Desktop: one-click extension
+
+```sh
+./scripts/pack-mcpb.sh        # needs cargo + npx; builds target/mcp-xsense.mcpb
+open target/mcp-xsense.mcpb
+```
+
+### Claude Desktop: manual config
+
+Quit Claude Desktop first (⌘Q), then edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "xsense": {
+      "command": "/Users/you/.cargo/bin/mcp-xsense",
+      "env": { "XSENSE_ACCOUNT": "you+ha@example.com" }
+    }
+  }
+}
+```
+
+## Tools
+
+| Tool | What it returns |
+|---|---|
+| `list_devices` | Houses, base stations (model, serial, online) and their devices (name, model, serial, room); thermo-hygrometers flagged |
+| `get_current` | Live temperature, humidity (%), battery and radio level, reading time, per thermo-hygrometer. Optional `device` filter |
+| `get_temperature_history` | The app's chart history (bizCode 104020), following `nextToken` up to `max_pages`. `raw: true` returns the payload untouched |
+
+All tools are read-only.
+
+## Reverse-engineering helpers
+
+```sh
+mcp-xsense --call 102007 utctimestamp=0             # any bizCode, params sent as strings, in order
+mcp-xsense --call 104020 houseId=… stationId=… lastTime=
+mcp-xsense --shadow 2nd_mainpage                     # raw IoT shadow of every station
+```
+
+## Environment
+
+| Variable | Default | |
+|---|---|---|
+| `XSENSE_ACCOUNT` | | Account e-mail |
+| `XSENSE_PASSWORD` | keychain | Password (macOS falls back to the keychain) |
+| `XSENSE_KEYCHAIN_SERVICE` | `mcp-xsense` | Keychain service name |
+| `XSENSE_HOUSE_ID` | all houses | Restrict to one house |
+| `XSENSE_APP_VERSION` | `v1.22.0_20240914.1` | `appVersion` sent to the API |
+| `XSENSE_APP_CODE` | `1220` | `appCode` sent to the API |
+| `XSENSE_BASE_URL` | `https://api.x-sense-iot.com` | API base URL |
+| `XSENSE_TIMEOUT_SECS` | `20` | HTTP timeout |
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org).
+
+## Roadmap
+
+- Map the `104020` payload, add date-range filtering and downsampling.
+- Event history (104007: temperature / humidity alarms).
+- Local SBS50 MQTT, once it publishes temperature and humidity.
+
+## Credits
+
+Protocol knowledge: [theosnel/python-xsense](https://github.com/theosnel/python-xsense) and the Home Assistant community thread.
+
+## License
+
+MIT
