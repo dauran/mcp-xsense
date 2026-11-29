@@ -75,18 +75,20 @@ fn err(e: ApiError) -> String {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CurrentParams {
-    /// Only devices whose name contains this text (case-insensitive) or whose serial matches.
+    /// Only sensors whose name contains this text (case-insensitive) or whose serial matches.
     /// Default: every thermo-hygrometer.
-    #[serde(default)]
-    pub device: Option<String>,
+    // Not called `device`: some MCP bridges (e.g. Claude's remote-device relay) reserve that
+    // argument name and strip it. `device` is still accepted from clients that pass it.
+    #[serde(default, alias = "device")]
+    pub sensor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HistoryParams {
-    /// Only thermo-hygrometers whose name contains this text (case-insensitive) or whose serial
-    /// matches. Default: all of them.
-    #[serde(default)]
-    pub device: Option<String>,
+    /// Only sensors whose name contains this text (case-insensitive) or whose serial matches.
+    /// Default: every thermo-hygrometer.
+    #[serde(default, alias = "device")]
+    pub sensor: Option<String>,
     /// Start, local time: "YYYY-MM-DD" or "YYYY-MM-DD HH:MM". Default: 24 h before `to`.
     #[serde(default)]
     pub from: Option<String>,
@@ -124,7 +126,7 @@ impl XSenseServer {
                 let wanted: Vec<&Device> = st
                     .devices
                     .iter()
-                    .filter(|d| d.is_thermo() && matches(&d.name, &d.sn, p.device.as_deref()))
+                    .filter(|d| d.is_thermo() && matches(&d.name, &d.sn, p.sensor.as_deref()))
                     .collect();
                 if wanted.is_empty() {
                     continue;
@@ -139,7 +141,7 @@ impl XSenseServer {
             }
         }
         if out.is_empty() {
-            return Err(match p.device {
+            return Err(match p.sensor {
                 Some(q) => format!("no thermo-hygrometer matches '{q}'"),
                 None => "no thermo-hygrometer on this account".into(),
             });
@@ -162,7 +164,7 @@ impl XSenseServer {
     ) -> ToolResult {
         let (from, to) = history_range(p.from.as_deref(), p.to.as_deref(), now_unix())?;
         let res = p.resolution.unwrap_or_else(|| Resolution::auto(to - from));
-        let devices = self.thermos(p.device.as_deref()).await?;
+        let devices = self.thermos(p.sensor.as_deref()).await?;
         if res == Resolution::Minute && (to - from) * devices.len() as i64 > MAX_MINUTE_SPAN {
             return Err("too many minute readings: narrow the range or the device, \
                         or use resolution hour / day"
@@ -467,6 +469,16 @@ mod tests {
             normalise_time(&json!("1795000000"))
         );
         assert_eq!(normalise_time(&json!("soon")), json!("soon"));
+    }
+
+    #[test]
+    fn sensor_filter_accepts_both_names() {
+        let a: CurrentParams = serde_json::from_value(json!({"sensor": "cave"})).unwrap();
+        let b: CurrentParams = serde_json::from_value(json!({"device": "cave"})).unwrap();
+        assert_eq!(a.sensor.as_deref(), Some("cave"));
+        assert_eq!(b.sensor.as_deref(), Some("cave"));
+        let h: HistoryParams = serde_json::from_value(json!({"device": "cave"})).unwrap();
+        assert_eq!(h.sensor.as_deref(), Some("cave"));
     }
 
     #[test]

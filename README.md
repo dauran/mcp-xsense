@@ -90,8 +90,8 @@ Use an absolute path (no `~`).
 | Tool | What it returns |
 |---|---|
 | `list_devices` | Houses, base stations (model, serial, online) and their devices (name, model, serial, room); thermo-hygrometers flagged |
-| `get_current` | Live temperature, humidity (%), battery and radio level, reading time, per thermo-hygrometer. Optional `device` filter |
-| `get_temperature_history` | Minute readings kept by the cloud for about a year (bizCode 104011, what the app's charts use): summary (min / avg / max with times) and rows at `minute`, `hour` or `day` resolution. Optional `device`, `from`, `to` (local time) |
+| `get_current` | Live temperature, humidity (%), battery and radio level, reading time, per thermo-hygrometer. Optional `sensor` filter (name or serial) |
+| `get_temperature_history` | Minute readings kept by the cloud for about a year (bizCode 104011, what the app's charts use): summary (min / avg / max with times) and rows at `minute`, `hour` or `day` resolution. Optional `sensor`, `from`, `to` (local time) |
 
 All tools are read-only.
 
