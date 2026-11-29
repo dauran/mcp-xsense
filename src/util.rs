@@ -190,6 +190,37 @@ pub fn local_datetime(t: i64) -> String {
     )
 }
 
+/// Local wall-clock time (process time zone) → Unix seconds. Accepts `YYYY-MM-DD`,
+/// `YYYY-MM-DD HH:MM` or `YYYY-MM-DDTHH:MM[:SS]`.
+pub fn parse_local(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (date, time) = s.split_once([' ', 'T']).unwrap_or((s, "00:00"));
+    let mut d = date.splitn(3, '-');
+    let year: i32 = d.next()?.parse().ok()?;
+    let month: i32 = d.next()?.parse().ok()?;
+    let day: i32 = d.next()?.parse().ok()?;
+    let mut t = time.splitn(3, ':');
+    let hour: i32 = t.next()?.parse().ok()?;
+    let min: i32 = t.next().unwrap_or("0").parse().ok()?;
+    let sec: i32 = t.next().unwrap_or("0").parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 {
+        return None;
+    }
+    // SAFETY: mktime only reads/normalises the tm struct we own.
+    let t = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tm.tm_year = year - 1900;
+        tm.tm_mon = month - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = hour;
+        tm.tm_min = min;
+        tm.tm_sec = sec;
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm)
+    };
+    (t != -1).then_some(t as i64)
+}
+
 /// Days since 1970-01-01 (Howard Hinnant's `days_from_civil`).
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
@@ -241,6 +272,17 @@ mod tests {
         assert_eq!(u.cognito(), "Sun Nov 29 17:05:09 UTC 2026");
         let early = Utc::from_unix(parse_datetime("2026-12-03 01:02:03Z").unwrap());
         assert_eq!(early.cognito(), "Thu Dec 3 01:02:03 UTC 2026");
+    }
+
+    #[test]
+    fn local_roundtrip() {
+        let t = parse_local("2026-11-29 18:24").unwrap();
+        assert_eq!(&local_datetime(t)[..16], "2026-11-29 18:24");
+        assert_eq!(
+            parse_local("2026-11-29").unwrap(),
+            parse_local("2026-11-29 00:00").unwrap()
+        );
+        assert!(parse_local("2026-13-01").is_none());
     }
 
     #[test]

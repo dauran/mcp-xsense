@@ -14,13 +14,15 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::client::{ApiError, Client, Device, House, Station};
-use crate::util::{Utc, compact, local_datetime, now_unix, num, parse_datetime, round};
+use crate::history::{Resolution, aggregate, summary};
+use crate::util::{compact, local_datetime, now_unix, num, parse_datetime, parse_local, round};
 
 type ToolResult = Result<String, String>;
 
 const INSTRUCTIONS: &str = "X-Sense Home Security devices (thermo-hygrometers STH51/STH0A/STH0B \
 behind an SBS50 base station, plus smoke/CO/water alarms). Start with list_devices, then \
-get_current for live temperature/humidity and get_temperature_history for past readings. \
+get_current for live temperature/humidity and get_temperature_history for past readings \
+(minute resolution, about one year kept). \
 Data comes from the X-Sense cloud and may lag the sensors by a few minutes. Read-only.";
 
 /// Keys never worth sending to the model.
@@ -71,10 +73,6 @@ fn err(e: ApiError) -> String {
     e.to_string()
 }
 
-fn default_pages() -> u8 {
-    3
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CurrentParams {
     /// Only devices whose name contains this text (case-insensitive) or whose serial matches.
@@ -85,19 +83,20 @@ pub struct CurrentParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HistoryParams {
-    /// Only stations (base stations) whose name contains this text or whose serial matches.
-    /// Default: every station that has a thermo-hygrometer.
+    /// Only thermo-hygrometers whose name contains this text (case-insensitive) or whose serial
+    /// matches. Default: all of them.
     #[serde(default)]
-    pub station: Option<String>,
-    /// `lastTime` cursor sent to the API (as returned by a previous call). Default: now.
+    pub device: Option<String>,
+    /// Start, local time: "YYYY-MM-DD" or "YYYY-MM-DD HH:MM". Default: 24 h before `to`.
     #[serde(default)]
-    pub last_time: Option<String>,
-    /// Pages to fetch per station, following `nextToken` (1–20). Default 3.
-    #[serde(default = "default_pages")]
-    pub max_pages: u8,
-    /// Return the API's `dataList` untouched (no key renaming). Default false.
+    pub from: Option<String>,
+    /// End, local time, same formats. Default: now. A bare date means the end of that day.
     #[serde(default)]
-    pub raw: bool,
+    pub to: Option<String>,
+    /// minute (raw readings), hour or day (min/avg/max). Default: minute up to 3 h,
+    /// hour up to 7 days, day beyond.
+    #[serde(default)]
+    pub resolution: Option<Resolution>,
 }
 
 #[tool_router(router = tools, vis = "pub")]
@@ -148,10 +147,10 @@ impl XSenseServer {
         to_json(&json!({ "readings": out }))
     }
 
-    /// Temperature / humidity history (the app's chart data, bizCode 104020) of each station
-    /// with thermo-hygrometers. Pages are followed through nextToken up to max_pages; pass the
-    /// returned last_time / next_token to go further back. The payload format is still being
-    /// mapped: if fields look odd, call again with raw=true.
+    /// Temperature / humidity history of the thermo-hygrometers: one reading per minute kept
+    /// by the X-Sense cloud for about a year (the app's charts). Returns a summary (min / avg /
+    /// max with times) and rows: minute [time, temp, hum], or hour/day [bucket, temp_min,
+    /// temp_avg, temp_max, hum_avg]. Times are local. Long ranges take one request per month.
     #[tool(annotations(
         title = "Temperature & humidity history",
         read_only_hint = true,
@@ -161,117 +160,98 @@ impl XSenseServer {
         &self,
         Parameters(p): Parameters<HistoryParams>,
     ) -> ToolResult {
-        if !(1..=20).contains(&p.max_pages) {
-            return Err("max_pages must be between 1 and 20".into());
+        let (from, to) = history_range(p.from.as_deref(), p.to.as_deref(), now_unix())?;
+        let res = p.resolution.unwrap_or_else(|| Resolution::auto(to - from));
+        let devices = self.thermos(p.device.as_deref()).await?;
+        if res == Resolution::Minute && (to - from) * devices.len() as i64 > MAX_MINUTE_SPAN {
+            return Err("too many minute readings: narrow the range or the device, \
+                        or use resolution hour / day"
+                .into());
         }
-        let houses = self.client.houses().await.map_err(err)?;
         let mut out = Vec::new();
-        for h in houses {
-            for st in h
-                .stations
-                .iter()
-                .filter(|s| s.has_thermo() && matches(&s.name, &s.sn, p.station.as_deref()))
-            {
-                out.push(self.station_history(h, st, &p).await.map_err(err)?);
-            }
+        for (h, st, d) in devices {
+            let (points, pages) = self
+                .client
+                .device_history(h, st, d, from, to)
+                .await
+                .map_err(err)?;
+            out.push(compact(
+                json!({
+                    "device": d.name,
+                    "room": d.room,
+                    "requests": pages,
+                    "summary": summary(&points),
+                    "rows": aggregate(&points, res),
+                }),
+                NOISE,
+            ));
         }
-        if out.is_empty() {
-            return Err("no station with a thermo-hygrometer matches".into());
-        }
-        to_json(&json!({ "stations": out }))
+        to_json(&json!({
+            "from": &local_datetime(from)[..16],
+            "to": &local_datetime(to)[..16],
+            "resolution": res,
+            "columns": match res {
+                Resolution::Minute => json!(["time", "temp_c", "hum_pct"]),
+                _ => json!(["time", "temp_min", "temp_avg", "temp_max", "hum_avg"]),
+            },
+            "devices": out,
+        }))
     }
 }
+
+/// Minute rows allowed per call (device-seconds): 12 h for one device.
+const MAX_MINUTE_SPAN: i64 = 12 * 3600;
+/// The cloud keeps about a year.
+const MAX_RANGE: i64 = 370 * 86_400;
+
+type Thermo<'a> = (&'a House, &'a Station, &'a Device);
 
 impl XSenseServer {
-    async fn station_history(
-        &self,
-        h: &House,
-        st: &Station,
-        p: &HistoryParams,
-    ) -> Result<Value, ApiError> {
-        // The API rejects an empty lastTime (errCode 10401304).
-        let mut last_time = p
-            .last_time
-            .clone()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(default_last_time);
-        let mut next: Option<String> = None;
-        let mut items = Vec::new();
-        // dataList is an object on a real SBS50 (likely keyed by device serial): merge pages.
-        let mut keyed = Map::new();
-        let mut pages = 0;
-        while pages < p.max_pages {
-            let page = self
-                .client
-                .sth_history(h, st, &last_time, next.as_deref())
-                .await?;
-            pages += 1;
-            match page.get("dataList") {
-                Some(Value::Array(list)) => items.extend(list.iter().cloned()),
-                Some(Value::Object(m)) => {
-                    for (k, v) in m {
-                        match (keyed.get_mut(k), v) {
-                            (Some(Value::Array(acc)), Value::Array(more)) => {
-                                acc.extend(more.iter().cloned())
-                            }
-                            _ => {
-                                keyed.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if let Some(lt) = page.get("lastTime").and_then(Value::as_str) {
-                last_time = lt.to_owned();
-            }
-            next = page
-                .get("nextToken")
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned);
-            if next.is_none() {
-                break;
-            }
+    /// Thermo-hygrometers matching `query`, with their house and station.
+    async fn thermos(&self, query: Option<&str>) -> Result<Vec<Thermo<'_>>, String> {
+        let houses = self.client.houses().await.map_err(err)?;
+        let found: Vec<Thermo<'_>> = houses
+            .iter()
+            .flat_map(|h| h.stations.iter().map(move |s| (h, s)))
+            .flat_map(|(h, s)| s.devices.iter().map(move |d| (h, s, d)))
+            .filter(|(_, _, d)| d.is_thermo() && matches(&d.name, &d.sn, query))
+            .collect();
+        if found.is_empty() {
+            return Err(match query {
+                Some(q) => format!("no thermo-hygrometer matches '{q}'"),
+                None => "no thermo-hygrometer on this account".into(),
+            });
         }
-        if !keyed.is_empty() {
-            // Name the per-device series when the keys are serials.
-            let named: Map<String, Value> = keyed
-                .into_iter()
-                .map(|(k, v)| {
-                    let name = st
-                        .devices
-                        .iter()
-                        .find(|d| d.sn == k)
-                        .map_or(k, |d| d.name.clone());
-                    (name, v)
-                })
-                .collect();
-            items.push(Value::Object(named));
-        }
-        let data: Vec<Value> = if p.raw {
-            items
-        } else {
-            items.into_iter().map(|i| shape_point(i, st)).collect()
-        };
-        Ok(compact(
-            json!({
-                "station": st.name,
-                "thermometers": st.devices.iter().filter(|d| d.is_thermo()).map(|d| &d.name).collect::<Vec<_>>(),
-                "pages": pages,
-                "points": data.len(),
-                "data": data,
-                "last_time": last_time,
-                "next_token": next,
-            }),
-            NOISE,
-        ))
+        Ok(found)
     }
 }
 
-/// Provisional: the expected `lastTime` format is still being probed (`--history`).
-pub fn default_last_time() -> String {
-    Utc::from_unix(now_unix()).compact()
+/// Resolve the requested range (local time strings) to Unix seconds.
+fn history_range(from: Option<&str>, to: Option<&str>, now: i64) -> Result<(i64, i64), String> {
+    let parse = |s: &str, end_of_day: bool| {
+        let t = parse_local(s).ok_or_else(|| format!("invalid date '{s}' (YYYY-MM-DD [HH:MM])"))?;
+        // A bare date as the end bound means the whole day.
+        Ok::<i64, String>(if end_of_day && !s.trim().contains([' ', 'T']) {
+            t + 86_399
+        } else {
+            t
+        })
+    };
+    let to = match to {
+        Some(s) => parse(s, true)?.min(now),
+        None => now,
+    };
+    let from = match from {
+        Some(s) => parse(s, false)?,
+        None => to - 86_400,
+    };
+    if from >= to {
+        return Err("`from` must be before `to`".into());
+    }
+    if to - from > MAX_RANGE {
+        return Err("range too long: the cloud keeps about one year".into());
+    }
+    Ok((from, to))
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -369,13 +349,7 @@ pub fn shape_reading(d: &Device, data: Option<&Value>) -> Value {
     compact(Value::Object(r), NOISE)
 }
 
-/// Rename the single-letter keys, turn numeric readings into numbers and times into local
-/// `YYYY-MM-DD HH:MM:SS`, recursively. Device serials get the device name alongside.
-fn shape_point(v: Value, st: &Station) -> Value {
-    let v = rename(v);
-    name_devices(v, st)
-}
-
+/// Rename the single-letter keys and type the values, recursively.
 fn rename(v: Value) -> Value {
     match v {
         Value::Object(m) => {
@@ -399,28 +373,6 @@ fn rename(v: Value) -> Value {
             Value::Object(out)
         }
         Value::Array(a) => Value::Array(a.into_iter().map(rename).collect()),
-        other => other,
-    }
-}
-
-fn name_devices(v: Value, st: &Station) -> Value {
-    match v {
-        Value::Object(mut m) => {
-            let sn = m
-                .get("deviceSn")
-                .or_else(|| m.get("sn"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(d) = sn.and_then(|sn| st.devices.iter().find(|d| d.sn == sn)) {
-                m.insert("device".into(), json!(d.name));
-            }
-            Value::Object(
-                m.into_iter()
-                    .map(|(k, v)| (k, name_devices(v, st)))
-                    .collect(),
-            )
-        }
-        Value::Array(a) => Value::Array(a.into_iter().map(|v| name_devices(v, st)).collect()),
         other => other,
     }
 }
@@ -504,24 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn history_points_are_shaped_recursively() {
-        let st = station();
-        let p = shape_point(
-            json!({"deviceSn": "AA", "list": [{"b": "20.0", "c": "55.5", "t": "1700000000"}]}),
-            &st,
-        );
-        assert_eq!(p["device"], "Salon");
-        assert_eq!(p["list"][0]["temperature"], 20.0);
-        assert_eq!(p["list"][0]["humidity_pct"], 55.5);
-        assert!(
-            p["list"][0]["time"]
-                .as_str()
-                .unwrap()
-                .starts_with("2023-11-1")
-        );
-    }
-
-    #[test]
     fn times_are_normalised() {
         let utc = parse_datetime("2026-11-29 17:05:09Z").unwrap();
         assert_eq!(
@@ -533,6 +467,19 @@ mod tests {
             normalise_time(&json!("1795000000"))
         );
         assert_eq!(normalise_time(&json!("soon")), json!("soon"));
+    }
+
+    #[test]
+    fn ranges_are_resolved() {
+        let now = parse_local("2026-11-29 19:00").unwrap();
+        let (f, t) = history_range(None, None, now).unwrap();
+        assert_eq!((t, t - f), (now, 86_400));
+        let (f, t) = history_range(Some("2026-11-01"), Some("2026-11-02"), now).unwrap();
+        assert_eq!(f, parse_local("2026-11-01").unwrap());
+        assert_eq!(t, parse_local("2026-11-02").unwrap() + 86_399);
+        assert!(history_range(Some("2026-11-30"), None, now).is_err());
+        assert!(history_range(Some("2024-01-01"), None, now).is_err());
+        assert!(history_range(Some("nope"), None, now).is_err());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod client;
 mod config;
+mod history;
 mod server;
 mod sigv4;
 mod srp;
@@ -27,10 +28,11 @@ Environment:\n\
   XSENSE_BASE_URL          API base (default: https://api.x-sense-iot.com)\n\
   XSENSE_TIMEOUT_SECS      HTTP timeout (default: 20)\n\n\
 Options:\n\
-  --check                  log in, list devices, print live readings and one raw history page\n\
+  --check                  log in, list devices, print live readings and the last hour of history\n\
   --call <bizCode> [k=v]…  raw business API call, prints reData (reverse-engineering aid)\n\
   --shadow [page]          raw shadow document of every station (default page: 2nd_mainpage)\n\
-  --history [lastTime]     raw history (bizCode 104020); without a value, probes lastTime formats\n\
+  --history <device> [h]   history summary + hourly rows of one thermometer (default: 24 h)\n\
+  --mac-order mac=<hex> [k=v]…  find the parameter order that reproduces a captured mac\n\
   --version                print version\n"
 );
 
@@ -54,7 +56,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(a)
             if a.starts_with('-')
-                && !matches!(a, "--check" | "--call" | "--shadow" | "--history") =>
+                && !matches!(
+                    a,
+                    "--check" | "--call" | "--shadow" | "--history" | "--mac-order"
+                ) =>
         {
             return Err(format!("unknown option {a} (see --help)").into());
         }
@@ -71,7 +76,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("--check") => check(&client).await,
             Some("--call") => call(&client, &args[1..]).await,
             Some("--shadow") => shadow(&client, args.get(1).map_or("2nd_mainpage", |s| s)).await,
-            Some("--history") => history(&client, args.get(1).map(String::as_str)).await,
+            Some("--history") => history(&client, &args[1..]).await,
+            Some("--mac-order") => mac_order(&client, &args[1..]).await,
             _ => {
                 let service = XSenseServer::new(client).serve(stdio()).await?;
                 service.waiting().await?;
@@ -101,13 +107,16 @@ async fn check(client: &Client) -> CliResult {
                 Ok(None) => eprintln!("(no shadow document)"),
                 Err(e) => eprintln!("live state failed: {e}"),
             }
-            eprintln!(
-                "\n# {} / {}: raw history page (bizCode 104020)",
-                h.name, st.name
-            );
-            match client.sth_history(h, st, "", None).await {
-                Ok(v) => println!("{v}"),
-                Err(e) => eprintln!("history failed: {e}"),
+            if let Some(d) = st.devices.iter().find(|d| d.is_thermo()) {
+                eprintln!("\n# {}: last hour of history (bizCode 104011)", d.name);
+                let now = util::now_unix();
+                match client.device_history(h, st, d, now - 3600, now).await {
+                    Ok((points, pages)) => {
+                        println!("{}", history::summary(&points));
+                        eprintln!("({} readings, {pages} request(s))", points.len());
+                    }
+                    Err(e) => eprintln!("history failed: {e}"),
+                }
             }
         }
     }
@@ -129,80 +138,29 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
     Ok(())
 }
 
-/// `--history [lastTime]`: one raw 104020 page per station for a given `lastTime`.
-/// Without a value, probe which identifiers the endpoint wants: every `lastTime` tried so far
-/// with the base's `stationId` returned an empty `dataList`, so try the first thermometer's
-/// ids in its place, or alongside.
-async fn history(client: &Client, last_time: Option<&str>) -> CliResult {
-    let houses = client.houses().await?;
-    if let Some(lt) = last_time {
-        for h in houses {
-            for st in h.stations.iter().filter(|s| s.has_thermo()) {
-                eprintln!("\n# {} / lastTime={lt}", st.name);
-                let page = client.sth_history(h, st, lt, None).await?;
-                println!("{}", serde_json::to_string_pretty(&page)?);
-            }
-        }
-        return Ok(());
-    }
-    let day_ago_ms = ((util::now_unix() - 86_400) * 1000).to_string();
-    for h in houses {
-        for st in h.stations.iter().filter(|s| s.has_thermo()) {
-            let Some(d) = st.devices.iter().find(|d| d.is_thermo()) else {
-                continue;
-            };
-            eprintln!("\n## station {} / device {} ({})", st.name, d.name, d.kind);
-            for lt in ["0", day_ago_ms.as_str()] {
-                let variants: Vec<(&str, Vec<(&str, Value)>)> = vec![
-                    (
-                        "stationId=deviceId",
-                        vec![
-                            ("houseId", json!(h.id)),
-                            ("stationId", json!(d.id)),
-                            ("lastTime", json!(lt)),
-                        ],
-                    ),
-                    (
-                        "stationId=deviceSn",
-                        vec![
-                            ("houseId", json!(h.id)),
-                            ("stationId", json!(d.sn)),
-                            ("lastTime", json!(lt)),
-                        ],
-                    ),
-                    (
-                        "stationId=stationSn",
-                        vec![
-                            ("houseId", json!(h.id)),
-                            ("stationId", json!(st.sn)),
-                            ("lastTime", json!(lt)),
-                        ],
-                    ),
-                    (
-                        "stationId + deviceId",
-                        vec![
-                            ("houseId", json!(h.id)),
-                            ("stationId", json!(st.id)),
-                            ("deviceId", json!(d.id)),
-                            ("lastTime", json!(lt)),
-                        ],
-                    ),
-                    (
-                        "stationId + deviceSn",
-                        vec![
-                            ("houseId", json!(h.id)),
-                            ("stationId", json!(st.id)),
-                            ("deviceSn", json!(d.sn)),
-                            ("lastTime", json!(lt)),
-                        ],
-                    ),
-                ];
-                for (label, params) in variants {
-                    eprintln!("# {label}, lastTime={lt}");
-                    match client.call("104020", &params).await {
-                        Ok(page) => println!("{}", summarise_page(&page)),
-                        Err(e) => println!("error: {e}"),
-                    }
+/// `--history <device> [hours]`: summary and hourly rows of one thermometer.
+async fn history(client: &Client, args: &[String]) -> CliResult {
+    let query = args.first().ok_or("usage: --history <device> [hours]")?;
+    let hours: i64 = args.get(1).map_or(Ok(24), |h| h.parse())?;
+    let now = util::now_unix();
+    for h in client.houses().await? {
+        for st in &h.stations {
+            for d in st
+                .devices
+                .iter()
+                .filter(|d| d.is_thermo() && d.name.to_lowercase().contains(&query.to_lowercase()))
+            {
+                let (points, pages) = client
+                    .device_history(h, st, d, now - hours * 3600, now)
+                    .await?;
+                eprintln!(
+                    "# {} ({} readings, {pages} request(s))",
+                    d.name,
+                    points.len()
+                );
+                println!("{}", history::summary(&points));
+                for row in history::aggregate(&points, history::Resolution::Hour) {
+                    println!("{row}");
                 }
             }
         }
@@ -210,37 +168,59 @@ async fn history(client: &Client, last_time: Option<&str>) -> CliResult {
     Ok(())
 }
 
-/// Item count, the first three items, and every other top-level field.
-fn summarise_page(page: &Value) -> Value {
-    let mut out = serde_json::Map::new();
-    if let Value::Object(m) = page {
-        for (k, v) in m {
-            match v {
-                Value::Object(o) => {
-                    out.insert(format!("{k}.keys"), json!(o.keys().collect::<Vec<_>>()));
-                    for (sub, sv) in o {
-                        out.insert(format!("{k}.{sub}"), summarise_page(&json!({ "v": sv })));
-                    }
-                }
-                Value::Array(a) => {
-                    out.insert(format!("{k}.len"), json!(a.len()));
-                    out.insert(
-                        format!("{k}.first3"),
-                        json!(a.iter().take(3).collect::<Vec<_>>()),
-                    );
-                    if a.len() > 3 {
-                        out.insert(format!("{k}.last"), a[a.len() - 1].clone());
-                    }
-                }
-                other => {
-                    out.insert(k.clone(), other.clone());
-                }
-            }
+/// `--mac-order mac=<hex> k=v…`: try every order of the parameters and print the one(s)
+/// whose mac matches a value captured from the app. Needs the same client secret, i.e. the
+/// same XSENSE_APP_VERSION / XSENSE_APP_CODE as the captured request.
+async fn mac_order(client: &Client, args: &[String]) -> CliResult {
+    let mut target = None;
+    let mut params: Vec<(String, String)> = Vec::new();
+    for a in args {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("expected key=value, got '{a}'"))?;
+        if k == "mac" {
+            target = Some(v.to_ascii_lowercase());
+        } else {
+            params.push((k.to_owned(), v.to_owned()));
         }
-    } else {
-        out.insert("value".into(), page.clone());
     }
-    Value::Object(out)
+    let target = target.ok_or("usage: --mac-order mac=<hex> key=value…")?;
+    if params.len() > 7 {
+        return Err("at most 7 parameters (5040 orders)".into());
+    }
+    let mut idx: Vec<usize> = (0..params.len()).collect();
+    let mut found = 0;
+    loop {
+        let ordered: Vec<(&str, Value)> = idx
+            .iter()
+            .map(|&i| (params[i].0.as_str(), json!(params[i].1)))
+            .collect();
+        if client.mac_of(&ordered).await? == target {
+            let keys: Vec<&str> = ordered.iter().map(|(k, _)| *k).collect();
+            println!("match: {}", keys.join(", "));
+            found += 1;
+        }
+        if !next_permutation(&mut idx) {
+            break;
+        }
+    }
+    if found == 0 {
+        println!(
+            "no order matches (different client secret? set XSENSE_APP_VERSION / XSENSE_APP_CODE)"
+        );
+    }
+    Ok(())
+}
+
+/// Lexicographic next permutation; false once the last one has been produced.
+fn next_permutation(v: &mut [usize]) -> bool {
+    let Some(i) = (1..v.len()).rev().find(|&i| v[i - 1] < v[i]) else {
+        return false;
+    };
+    let j = (i..v.len()).rev().find(|&j| v[j] > v[i - 1]).unwrap_or(i);
+    v.swap(i - 1, j);
+    v[i..].reverse();
+    true
 }
 
 /// `--shadow [page]`: dump one named shadow of every station.

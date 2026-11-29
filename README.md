@@ -46,7 +46,7 @@ XSENSE_ACCOUNT=you+ha@example.com mcp-xsense --check
 # ok: logged in, 1 house(s)
 # {"houses":[{"name":"Maison","stations":[{"name":"Base","type":"SBS50",…}]}]}
 # {"device":"Salon","temperature":20.4,"humidity_pct":52.0,…}
-# {"dataList":[…],"lastTime":"…","nextToken":"…"}     ← raw history page
+# {"readings":60,"temp_min":[16.5,"2026-11-29 18:40"],…}   ← last hour of history
 ```
 
 ## Client configuration
@@ -87,7 +87,7 @@ Quit Claude Desktop first (⌘Q), then edit `~/Library/Application Support/Claud
 |---|---|
 | `list_devices` | Houses, base stations (model, serial, online) and their devices (name, model, serial, room); thermo-hygrometers flagged |
 | `get_current` | Live temperature, humidity (%), battery and radio level, reading time, per thermo-hygrometer. Optional `device` filter |
-| `get_temperature_history` | The app's chart history (bizCode 104020), following `nextToken` up to `max_pages`. `raw: true` returns the payload untouched |
+| `get_temperature_history` | Minute readings kept by the cloud for about a year (bizCode 104011, what the app's charts use): summary (min / avg / max with times) and rows at `minute`, `hour` or `day` resolution. Optional `device`, `from`, `to` (local time) |
 
 All tools are read-only.
 
@@ -95,7 +95,8 @@ All tools are read-only.
 
 ```sh
 mcp-xsense --call 102007 utctimestamp=0             # any bizCode, params sent as strings, in order
-mcp-xsense --call 104020 houseId=… stationId=… lastTime=
+mcp-xsense --history cave 48                         # summary + hourly rows of one thermometer
+mcp-xsense --mac-order mac=<hex> houseId=… stationId=… # find the parameter order of a captured mac
 mcp-xsense --shadow 2nd_mainpage                     # raw IoT shadow of every station
 ```
 
@@ -124,7 +125,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org).
 
 ## Roadmap
 
-- Map the `104020` payload, add date-range filtering and downsampling.
+- Confirm the 104011 mac parameter order on more accounts.
 - Event history (104007: temperature / humidity alarms).
 - Local SBS50 MQTT, once it publishes temperature and humidity.
 

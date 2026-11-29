@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::config::Config;
+use crate::history::{Point, normalise, parse_data_list};
 use crate::sigv4::{self, Credentials};
 use crate::srp::{self, Srp};
 use crate::util::{Utc, now_unix, parse_datetime, str_field};
@@ -517,25 +518,79 @@ impl Client {
         Ok(out)
     }
 
-    /// bizCode 104020: temperature / humidity chart history of a station, one page.
-    pub async fn sth_history(
+    /// bizCode 104011: one page of a thermo-hygrometer's minute readings (what the app's
+    /// charts use). `next_token` is `<from yyyyMMddHHmmss><cursor yyyyMMddHHmmss>` (UTC): the
+    /// page holds the calendar month before the cursor, and the response's `nextToken`
+    /// moves the cursor one month back.
+    pub async fn device_history_page(
         &self,
         house: &House,
         st: &Station,
+        dev: &Device,
         last_time: &str,
-        next_token: Option<&str>,
+        next_token: &str,
     ) -> Result<Value> {
-        let mut p = vec![
-            ("houseId", json!(house.id)),
-            ("stationId", json!(st.id)),
-            ("lastTime", json!(last_time)),
-        ];
-        if let Some(t) = next_token.filter(|t| !t.is_empty()) {
-            p.push(("nextToken", json!(t)));
+        // Parameter order matters for the mac: see HISTORY_PARAMS.
+        let value = |k: &str| match k {
+            "houseId" => house.id.clone(),
+            "stationId" => st.id.clone(),
+            "deviceId" => dev.id.clone(),
+            "lastTime" => last_time.to_owned(),
+            _ => next_token.to_owned(),
+        };
+        let p: Vec<(&str, Value)> = HISTORY_PARAMS
+            .iter()
+            .map(|k| (*k, json!(value(k))))
+            .collect();
+        self.call("104011", &p).await
+    }
+
+    /// Every reading of `dev` between `from` and `to` (Unix seconds), following the month
+    /// pages. Returns the readings (sorted, deduplicated) and the number of pages fetched.
+    pub async fn device_history(
+        &self,
+        house: &House,
+        st: &Station,
+        dev: &Device,
+        from: i64,
+        to: i64,
+    ) -> Result<(Vec<Point>, usize)> {
+        let lower = Utc::from_unix(from).compact();
+        let upper = Utc::from_unix(to).compact();
+        let mut token = format!("{lower}{upper}");
+        let mut points = Vec::new();
+        let mut pages = 0;
+        while pages < MAX_HISTORY_PAGES {
+            let d = self
+                .device_history_page(house, st, dev, &upper, &token)
+                .await?;
+            pages += 1;
+            if let Some(list) = d.get("dataList") {
+                points.extend(parse_data_list(list));
+            }
+            let next = str_field(&d, "nextToken").unwrap_or_default();
+            let cursor_done = next.len() == 28 && next[14..] <= lower[..];
+            if next.is_empty() || next == token || cursor_done {
+                break;
+            }
+            token = next;
         }
-        self.call("104020", &p).await
+        points.retain(|p| p.t >= from && p.t <= to);
+        Ok((normalise(points), pages))
+    }
+
+    /// `mac` of `params` with this account's client secret (reverse-engineering aid).
+    pub async fn mac_of(&self, params: &[(&str, Value)]) -> Result<String> {
+        let app = self.app_info().await?;
+        Ok(compute_mac(params, &app.secret))
     }
 }
+
+/// Parameter order of bizCode 104011 used for the mac. The app sends them in another
+/// (unordered) way; the backend checks the mac against its own fixed order.
+pub const HISTORY_PARAMS: [&str; 5] = ["houseId", "stationId", "deviceId", "lastTime", "nextToken"];
+/// One page per calendar month, the cloud keeps about a year.
+const MAX_HISTORY_PAGES: usize = 14;
 
 /// Map an HTTP status + JSON envelope to `reData` or a typed error.
 fn interpret(biz: &str, status: StatusCode, body: Value) -> Result<Value> {

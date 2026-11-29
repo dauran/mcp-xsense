@@ -28,7 +28,7 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 ```
 
 - `clientType`: `1` = iOS, `2` = Android.
-- `appVersion` / `appCode`: python-xsense still sends v1.22.0 / `1220` and it works. Overridable with `XSENSE_APP_VERSION` / `XSENSE_APP_CODE` if the backend starts rejecting old versions.
+- `appVersion` / `appCode`: python-xsense still sends v1.22.0 / `1220` and it works. The app sends `v1.44.1_20261112.7621` / `7621` (Nov 2026). With no parameters the app's mac is constant (`md5(secret)`), which tells whether two app versions share the client secret. Overridable with `XSENSE_APP_VERSION` / `XSENSE_APP_CODE` if the backend starts rejecting old versions.
 - **`mac`**: `md5(concat(values of the call's parameters, in body order) ‖ client_secret)`, hex. Strings are taken as-is, arrays of strings are flattened, objects are compact JSON. **Order matters**, so params are kept as an ordered list and serde_json runs with `preserve_order`. Unauthenticated calls send the literal `"abcdefg"`.
 - Auth header: `Authorization: <Cognito access token>`. No `Bearer` prefix.
 - Envelope: `{"reCode": 200, "reData": …}` on success. Otherwise `reCode` ≠ 200 with `errCode` and `reMsg`. `errCode` `10000008` / `10000020` = session expired → log in again.
@@ -42,7 +42,8 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 | ✅ | 102007 | yes | `utctimestamp: "0"` | houses: `houseId`, `houseName`, `houseRegion`, `mqttRegion`, `mqttServer`, `loraBand` |
 | ✅ | 102008 | yes | `houseId`, `utctimestamp` | `houseRooms`, `roomSort` |
 | ✅ | 103007 | yes | `houseId`, `utctimestamp` | `stations[]`: `stationId`, `stationName`, `stationSn`, `category` (model, e.g. `SBS50`), `onLine`, `safeMode`, `devices[]` (`deviceId`, `deviceName`, `deviceSn`, `deviceType`, `roomId`), `deviceSort` |
-| 🔍 | **104020** | yes | `houseId`, `stationId`, `lastTime` (**mandatory**), `nextToken`? | **temperature / humidity chart history**: `dataList[]`, `lastTime`, `nextToken` |
+| ✅ | **104011** | yes | `houseId`, `stationId`, `deviceId`, `lastTime`, `nextToken` (mac order 🔍, see below) | **thermo-hygrometer history, one reading per minute** (what the app's charts use) |
+| ✅ | 104020 | yes | `houseId`, `stationId`, `lastTime` (mandatory) | "STH chart history": always `{"dataList": {}}` on an SBS50 + STH51 setup. Probably for stand-alone Wi-Fi thermometers |
 
 `clientSecret` is base64. The real secret is the decoded bytes **minus the first 4 and the last byte**.
 
@@ -59,20 +60,39 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 | 107002 | user profile | none |
 | 505001 | security dispatch history | `serverId`, `nextToken`? |
 
-### 104020: open questions
+### 104011: thermo-hygrometer history ✅
 
-✅ An empty `lastTime` is rejected: `reCode 500, errCode 10401304, "lastTime cannot be empty !"`. ✅ It is parsed as a number: `yyyy-MM-dd HH:mm:ss` makes the backend answer HTTP 502, while every numeric encoding of "now" (epoch s, epoch ms, `yyyyMMddHHmmss`, `yyyyMMdd`) returns `{"lastTime": <echo>, "nextToken": "", "dataList": {}}`. `dataList` is an **object**, not an array. Past values (`0`, epoch ms/s and `yyyyMMddHHmmss` from 1 h to 7 days ago) also return an empty object when `stationId` is the SBS50 base: the identifiers, not the cursor, are probably wrong (the call may want the thermometer itself). `mcp-xsense --history` (no value) tries the plausible encodings of "now" and summarises each answer.
+Found by capturing the X-Sense app (v1.44.1, appCode `7621`) with Proxyman while opening a thermometer's chart (2026-11-29).
 
-The response format of `dataList` is **not documented anywhere**, and no open-source client uses it yet. To check on a real account (`mcp-xsense --check` prints a raw page):
+Request (the app's own key order, which is not the mac order):
 
-- the shape of a `dataList` item (per device? `{t, b, c}` tuples? already aggregated?);
-- what `lastTime` means: a cursor going back in time, or "everything after"? Is it a timestamp or `yyyyMMddHHmmss`?
-- sampling interval and how far back the cloud keeps data;
-- whether `stationId` must be the SBS50 base or can be a device.
+```json
+{"deviceId": "<thermometer deviceId>", "appVersion": "v1.44.1_20261112.7621", "mac": "…",
+ "nextToken": "2025112917250020260201000000", "bizCode": "104011", "clientType": "1",
+ "appCode": "7621", "lastTime": "20261129165600", "houseId": "…", "stationId": "<SBS50 stationId>"}
+```
 
-Experiments: `mcp-xsense --call 104020 houseId=… stationId=… lastTime=` (ids from `--call 102007 utctimestamp=0` and `--call 103007 houseId=… utctimestamp=0`).
+Response:
 
-The app also offers a CSV export by e-mail (date range, or scheduled daily / weekly / monthly), which is a fallback if 104020 turns out to be too limited.
+```json
+{"reCode": 200, "reData": {
+  "lastTime": "20261129165600",
+  "nextToken": "2025112917250020260101000000",
+  "dataList": {
+    "20260131": ["235900,16.6,48.8", "235800,16.6,48.8", "…"],
+    "…": []
+  }}}
+```
+
+- `dataList`: **UTC** day `yyyyMMdd` → readings `HHMMSS,°C,%RH`, newest first, **one per minute**. A month is ~890 KB.
+- `nextToken` = two UTC `yyyyMMddHHmmss` timestamps: a lower bound (the app uses "now − 1 year") and a cursor. A page holds the calendar month before the cursor; the response's `nextToken` moves the cursor one month back (`…20260201000000` → `…20260101000000`). Empty when there is nothing older.
+- `lastTime`: the app's cache high-water mark. With an empty `nextToken`, the response contains only the readings after `lastTime` and returns the new high-water mark (`lastTime=20261129165600` → `"lastTime": "20261129182400"`, `nextToken: ""`). With a `nextToken`, the cursor wins.
+- Retention: about a year (the app never asks further back).
+- The mac is checked against a fixed parameter order chosen by the backend, not the JSON order (adding an unknown parameter to 104020 gives `errCode 10000998 mac verification failed`). The order used here, `houseId, stationId, deviceId, lastTime, nextToken`, is a guess until confirmed. `mcp-xsense --mac-order mac=<captured> k=v…` tries every order offline.
+
+Other errors seen: `10401304` lastTime cannot be empty, `10401306` stationId does not exist.
+
+The app also offers a CSV export by e-mail (date range, or scheduled daily / weekly / monthly).
 
 ## Cognito login ✅
 
