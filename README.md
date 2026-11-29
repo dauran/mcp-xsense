@@ -59,16 +59,18 @@ claude mcp add xsense --scope user \
   -- ~/.cargo/bin/mcp-xsense
 ```
 
-### Claude Desktop: one-click extension
+### Claude Desktop: one-click extension (recommended)
 
 ```sh
 ./scripts/pack-mcpb.sh        # needs cargo + npx; builds target/mcp-xsense.mcpb
 open target/mcp-xsense.mcpb
 ```
 
+Claude Desktop shows an install dialog, then a settings form: account e-mail and password (stored in the macOS keychain by Claude Desktop; leave it empty to use the `security` keychain item above). Update it by re-running the script and opening the new bundle.
+
 ### Claude Desktop: manual config
 
-Quit Claude Desktop first (⌘Q), then edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
+Quit Claude Desktop first (⌘Q): it rewrites this file itself. Then edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
 {
@@ -80,6 +82,8 @@ Quit Claude Desktop first (⌘Q), then edit `~/Library/Application Support/Claud
   }
 }
 ```
+
+Use an absolute path (no `~`).
 
 ## Tools
 
