@@ -197,6 +197,8 @@ impl XSenseServer {
             .unwrap_or_else(default_last_time);
         let mut next: Option<String> = None;
         let mut items = Vec::new();
+        // dataList is an object on a real SBS50 (likely keyed by device serial): merge pages.
+        let mut keyed = Map::new();
         let mut pages = 0;
         while pages < p.max_pages {
             let page = self
@@ -204,8 +206,21 @@ impl XSenseServer {
                 .sth_history(h, st, &last_time, next.as_deref())
                 .await?;
             pages += 1;
-            if let Some(list) = page.get("dataList").and_then(Value::as_array) {
-                items.extend(list.iter().cloned());
+            match page.get("dataList") {
+                Some(Value::Array(list)) => items.extend(list.iter().cloned()),
+                Some(Value::Object(m)) => {
+                    for (k, v) in m {
+                        match (keyed.get_mut(k), v) {
+                            (Some(Value::Array(acc)), Value::Array(more)) => {
+                                acc.extend(more.iter().cloned())
+                            }
+                            _ => {
+                                keyed.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             if let Some(lt) = page.get("lastTime").and_then(Value::as_str) {
                 last_time = lt.to_owned();
@@ -218,6 +233,21 @@ impl XSenseServer {
             if next.is_none() {
                 break;
             }
+        }
+        if !keyed.is_empty() {
+            // Name the per-device series when the keys are serials.
+            let named: Map<String, Value> = keyed
+                .into_iter()
+                .map(|(k, v)| {
+                    let name = st
+                        .devices
+                        .iter()
+                        .find(|d| d.sn == k)
+                        .map_or(k, |d| d.name.clone());
+                    (name, v)
+                })
+                .collect();
+            items.push(Value::Object(named));
         }
         let data: Vec<Value> = if p.raw {
             items

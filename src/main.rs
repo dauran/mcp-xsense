@@ -133,18 +133,18 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
 /// plausible `lastTime` encodings of "now" and summarise what each one returns.
 async fn history(client: &Client, last_time: Option<&str>) -> CliResult {
     let now = util::now_unix();
-    let utc = util::Utc::from_unix(now);
-    let local = util::local_datetime(now);
+    let compact = |t: i64| util::Utc::from_unix(t).compact();
+    // "Now" returns an empty dataList for every numeric encoding: the cursor most likely
+    // means "after lastTime", so probe points in the past.
     let candidates: Vec<(&str, String)> = match last_time {
         Some(v) => vec![("given", v.to_owned())],
         None => vec![
-            ("utc yyyyMMddHHmmss", utc.compact()),
-            ("local yyyyMMddHHmmss", local.replace(['-', ' ', ':'], "")),
-            ("epoch seconds", now.to_string()),
-            ("epoch milliseconds", (now * 1000).to_string()),
-            ("utc yyyy-MM-dd HH:mm:ss", utc.sql()),
-            ("local yyyy-MM-dd HH:mm:ss", local),
-            ("utc yyyyMMdd", utc.compact()[..8].to_owned()),
+            ("zero", "0".to_owned()),
+            ("epoch ms, 1 h ago", ((now - 3600) * 1000).to_string()),
+            ("epoch ms, 24 h ago", ((now - 86_400) * 1000).to_string()),
+            ("epoch s, 24 h ago", (now - 86_400).to_string()),
+            ("utc yyyyMMddHHmmss, 24 h ago", compact(now - 86_400)),
+            ("utc yyyyMMddHHmmss, 7 days ago", compact(now - 7 * 86_400)),
         ],
     };
     for h in client.houses().await? {
@@ -170,6 +170,12 @@ fn summarise_page(page: &Value) -> Value {
     if let Value::Object(m) = page {
         for (k, v) in m {
             match v {
+                Value::Object(o) => {
+                    out.insert(format!("{k}.keys"), json!(o.keys().collect::<Vec<_>>()));
+                    for (sub, sv) in o {
+                        out.insert(format!("{k}.{sub}"), summarise_page(&json!({ "v": sv })));
+                    }
+                }
                 Value::Array(a) => {
                     out.insert(format!("{k}.len"), json!(a.len()));
                     out.insert(

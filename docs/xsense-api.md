@@ -61,7 +61,7 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 
 ### 104020: open questions
 
-✅ An empty `lastTime` is rejected: `reCode 500, errCode 10401304, "lastTime cannot be empty !"`. `mcp-xsense --history` (no value) tries the plausible encodings of "now" and summarises each answer.
+✅ An empty `lastTime` is rejected: `reCode 500, errCode 10401304, "lastTime cannot be empty !"`. ✅ It is parsed as a number: `yyyy-MM-dd HH:mm:ss` makes the backend answer HTTP 502, while every numeric encoding of "now" (epoch s, epoch ms, `yyyyMMddHHmmss`, `yyyyMMdd`) returns `{"lastTime": <echo>, "nextToken": "", "dataList": {}}`. `dataList` is an **object**, not an array. Hypothesis: incremental sync, "readings after lastTime". `mcp-xsense --history` (no value) tries the plausible encodings of "now" and summarises each answer.
 
 The response format of `dataList` is **not documented anywhere**, and no open-source client uses it yet. To check on a real account (`mcp-xsense --check` prints a raw page):
 
