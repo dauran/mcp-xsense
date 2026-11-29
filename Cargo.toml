@@ -1,0 +1,39 @@
+[package]
+name = "mcp-xsense"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Lightweight local MCP server for the X-Sense Home Security cloud (thermo-hygrometers: current readings and history)"
+license = "MIT"
+repository = "https://github.com/dauran/mcp-xsense"
+readme = "README.md"
+keywords = ["mcp", "xsense", "thermometer", "hygrometer", "home-security"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+base64 = "0.22"
+hmac = "0.12"
+libc = "0.2.191"
+md-5 = "0.10"
+num-bigint = { version = "0.4", default-features = false, features = ["std"] }
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "transport-io", "schemars"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+# preserve_order: the request MAC is computed over the parameters in insertion order.
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "macros", "io-std", "sync", "time"] }
+
+# macOS: native TLS (Security.framework) keeps the binary small and avoids bundling a crypto stack.
+[target.'cfg(target_os = "macos")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
