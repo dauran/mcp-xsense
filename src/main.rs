@@ -66,6 +66,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     }
 
+    if args.first().is_some_and(|a| a.starts_with("--")) {
+        // CLI modes: die quietly on a closed pipe (`… | head`) like any Unix tool, instead of
+        // panicking in println! (which aborts with panic = "abort"). Server mode keeps Rust's
+        // default (SIGPIPE ignored, write errors handled).
+        // SAFETY: called before any thread is spawned; only resets a signal disposition.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
+
     // Single-threaded runtime: the server mostly waits on stdin and on the cloud.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
