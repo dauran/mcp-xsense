@@ -2,7 +2,7 @@
 
 There is no public documentation. These notes come from [python-xsense](https://github.com/theosnel/python-xsense) (v0.0.17, used by the Home Assistant community integration) and its `docs/protocol.rst`. The backend is the one the X-Sense Home Security mobile app talks to. It can change without notice.
 
-✅ = called and checked on a real installation. 🔍 = taken from python-xsense, not yet exercised by this server.
+✅ = called and checked on a real installation (SBS50 base + 4 × STH51, EU account, 2026-11-29). 🔍 = taken from python-xsense, not yet exercised by this server.
 
 ## Three layers
 
@@ -12,7 +12,7 @@ There is no public documentation. These notes come from [python-xsense](https://
 | AWS Cognito | `POST https://cognito-idp.{cgtRegion}.amazonaws.com/` | login (`USER_SRP_AUTH`) → access token |
 | AWS IoT shadows | `GET https://{mqttRegion}.x-sense-iot.com/things/{thing}/shadow?name={page}` | live device state |
 
-## Business API 🔍
+## Business API ✅
 
 Every call is a `POST /app` with a JSON body: the call's parameters, then five fixed fields.
 
@@ -35,14 +35,14 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 
 ### Codes used here
 
-| bizCode | Auth | Params (in order) | Returns |
-|---|---|---|---|
-| 101001 | no | none | `clientId`, `clientSecret`, `cgtRegion`, `userPoolId` (the Cognito app client) |
-| 101003 | yes | `userName` (e-mail) | `accessKeyId`, `secretAccessKey`, `sessionToken`, `expiration` (`%Y-%m-%d %H:%M:%S%z`): temporary AWS credentials for IoT |
-| 102007 | yes | `utctimestamp: "0"` | houses: `houseId`, `houseName`, `houseRegion`, `mqttRegion`, `mqttServer`, `loraBand` |
-| 102008 | yes | `houseId`, `utctimestamp` | `houseRooms`, `roomSort` |
-| 103007 | yes | `houseId`, `utctimestamp` | `stations[]`: `stationId`, `stationName`, `stationSn`, `category` (model, e.g. `SBS50`), `onLine`, `safeMode`, `devices[]` (`deviceId`, `deviceName`, `deviceSn`, `deviceType`, `roomId`), `deviceSort` |
-| **104020** | yes | `houseId`, `stationId`, `lastTime`, `nextToken`? | **temperature / humidity chart history**: `dataList[]`, `lastTime`, `nextToken` |
+| | bizCode | Auth | Params (in order) | Returns |
+|---|---|---|---|---|
+| ✅ | 101001 | no | none | `clientId`, `clientSecret`, `cgtRegion`, `userPoolId` (the Cognito app client) |
+| ✅ | 101003 | yes | `userName` (e-mail) | `accessKeyId`, `secretAccessKey`, `sessionToken`, `expiration` (`%Y-%m-%d %H:%M:%S%z`): temporary AWS credentials for IoT |
+| ✅ | 102007 | yes | `utctimestamp: "0"` | houses: `houseId`, `houseName`, `houseRegion`, `mqttRegion`, `mqttServer`, `loraBand` |
+| ✅ | 102008 | yes | `houseId`, `utctimestamp` | `houseRooms`, `roomSort` |
+| ✅ | 103007 | yes | `houseId`, `utctimestamp` | `stations[]`: `stationId`, `stationName`, `stationSn`, `category` (model, e.g. `SBS50`), `onLine`, `safeMode`, `devices[]` (`deviceId`, `deviceName`, `deviceSn`, `deviceType`, `roomId`), `deviceSort` |
+| 🔍 | **104020** | yes | `houseId`, `stationId`, `lastTime` (**mandatory**), `nextToken`? | **temperature / humidity chart history**: `dataList[]`, `lastTime`, `nextToken` |
 
 `clientSecret` is base64. The real secret is the decoded bytes **minus the first 4 and the last byte**.
 
@@ -61,6 +61,8 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 
 ### 104020: open questions
 
+✅ An empty `lastTime` is rejected: `reCode 500, errCode 10401304, "lastTime cannot be empty !"`. `mcp-xsense --history` (no value) tries the plausible encodings of "now" and summarises each answer.
+
 The response format of `dataList` is **not documented anywhere**, and no open-source client uses it yet. To check on a real account (`mcp-xsense --check` prints a raw page):
 
 - the shape of a `dataList` item (per device? `{t, b, c}` tuples? already aggregated?);
@@ -72,7 +74,7 @@ Experiments: `mcp-xsense --call 104020 houseId=… stationId=… lastTime=` (ids
 
 The app also offers a CSV export by e-mail (date range, or scheduled daily / weekly / monthly), which is a fallback if 104020 turns out to be too limited.
 
-## Cognito login 🔍
+## Cognito login ✅
 
 Standard `USER_SRP_AUTH` with an app client secret:
 
@@ -86,10 +88,10 @@ This server does a full SRP login again when the token expires instead of using 
 
 **Logging in can sign the mobile app out.** Use a secondary X-Sense account and share the devices with it from the main account.
 
-## IoT shadows 🔍
+## IoT shadows ✅
 
 - Thing name: `{category}{stationSn}` (e.g. `SBS50` + serial). `SBS10`: serial only. `XC04-WX` / `SC07-WX`: `{category}-{sn}`.
-- Station state: page `2nd_mainpage` (404 → `mainpage`). Device readings are in `state.reported.devs[<deviceSn>]`, sometimes with a nested `status` object.
+- Station state: page `2nd_mainpage` (404 → `mainpage`). ✅ on an SBS50. Device readings are in `state.reported.devs[<deviceSn>]`, sometimes with a nested `status` object.
 - Station info: `info_{sn}` or `2nd_info_{sn}`. Alarm mode: `2nd_safemode`.
 - SigV4 with service `iotdata`, region = `mqttRegion`. Signed headers: `content-type` (`application/x-amz-json-1.0`), `host`, `x-amz-date`, `x-amz-security-token`.
 
@@ -100,13 +102,14 @@ This server does a full SRP login again when the token expires instead of using 
 | `a` | alarm status (`"1"` = alarming) |
 | `b` | temperature |
 | `c` | relative humidity (%) |
-| `d` | temperature unit |
+| `d` | temperature unit (`"1"` with °C values) |
 | `e` / `f` | temperature / humidity alarm ranges |
 | `g` | alarm enabled |
 | `h` | continued alarm |
-| `t` | time of the reading |
-| `batInfo` | battery level |
-| `rfLevel` | radio level |
+| `t` | time of the reading, **UTC** `yyyyMMddHHmmss` ✅ (refreshed every few minutes) |
+| `batInfo` | battery level, `"0"`–`"3"` (scale not confirmed: two working sensors report `0`) |
+| `rfLevel` | radio level, `"0"`–`"3"` |
+| `online` | `"1"` / `"0"` |
 
 ## Local MQTT (alternative)
 

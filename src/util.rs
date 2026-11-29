@@ -102,6 +102,22 @@ impl Utc {
         }
     }
 
+    /// `20261129170509`: the format of the thermo-hygrometers' `t` field.
+    pub fn compact(&self) -> String {
+        format!(
+            "{:04}{:02}{:02}{:02}{:02}{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+
+    /// `2026-11-29 17:05:09`.
+    pub fn sql(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+
     /// `20261129T170509Z` (SigV4 `X-Amz-Date`).
     pub fn amz_date(&self) -> String {
         format!(
@@ -229,6 +245,8 @@ mod tests {
         let t = parse_datetime("2026-11-29 17:05:09+0000").unwrap();
         let u = Utc::from_unix(t);
         assert_eq!(u.amz_date(), "20261129T170509Z");
+        assert_eq!(u.compact(), "20261129170509");
+        assert_eq!(u.sql(), "2026-11-29 17:05:09");
         assert_eq!(u.cognito(), "Sun Nov 29 17:05:09 UTC 2026");
         let early = Utc::from_unix(parse_datetime("2026-12-03 01:02:03Z").unwrap());
         assert_eq!(early.cognito(), "Thu Dec 3 01:02:03 UTC 2026");

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::client::{ApiError, Client, Device, House, Station};
-use crate::util::{compact, local_datetime, num, parse_datetime, round};
+use crate::util::{Utc, compact, local_datetime, now_unix, num, parse_datetime, round};
 
 type ToolResult = Result<String, String>;
 
@@ -89,7 +89,7 @@ pub struct HistoryParams {
     /// Default: every station that has a thermo-hygrometer.
     #[serde(default)]
     pub station: Option<String>,
-    /// `lastTime` cursor sent to the API (as returned by a previous call). Default: "" (latest).
+    /// `lastTime` cursor sent to the API (as returned by a previous call). Default: now.
     #[serde(default)]
     pub last_time: Option<String>,
     /// Pages to fetch per station, following `nextToken` (1–20). Default 3.
@@ -189,7 +189,12 @@ impl XSenseServer {
         st: &Station,
         p: &HistoryParams,
     ) -> Result<Value, ApiError> {
-        let mut last_time = p.last_time.clone().unwrap_or_default();
+        // The API rejects an empty lastTime (errCode 10401304).
+        let mut last_time = p
+            .last_time
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(default_last_time);
         let mut next: Option<String> = None;
         let mut items = Vec::new();
         let mut pages = 0;
@@ -232,6 +237,11 @@ impl XSenseServer {
             NOISE,
         ))
     }
+}
+
+/// Provisional: the expected `lastTime` format is still being probed (`--history`).
+pub fn default_last_time() -> String {
+    Utc::from_unix(now_unix()).compact()
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -348,6 +358,10 @@ fn rename(v: Value) -> Value {
                 let v = match key.as_str() {
                     "temperature" | "humidity_pct" => num(&v).map_or(v, |x| json!(round(x, 1))),
                     "time" | "lastTime" | "createTime" | "reportTime" => normalise_time(&v),
+                    "battery_level" | "rf_level" => num(&v).map_or(v, |x| json!(x)),
+                    "alarm" | "alarm_enabled" | "continued_alarm" | "online" => flag(&v),
+                    // "1" with plausible °C readings on a real STH51; other values unmapped.
+                    "temperature_unit" if v == "1" => json!("C"),
                     _ => rename(v),
                 };
                 out.insert(key, v);
@@ -378,6 +392,18 @@ fn name_devices(v: Value, st: &Station) -> Value {
         }
         Value::Array(a) => Value::Array(a.into_iter().map(|v| name_devices(v, st)).collect()),
         other => other,
+    }
+}
+
+/// `"1"` / `"0"` → true / false, anything else unchanged.
+fn flag(v: &Value) -> Value {
+    match v
+        .as_str()
+        .or_else(|| v.as_i64().map(|n| if n == 0 { "0" } else { "1" }))
+    {
+        Some("1") => json!(true),
+        Some("0") => json!(false),
+        _ => v.clone(),
     }
 }
 
@@ -431,13 +457,17 @@ mod tests {
     #[test]
     fn reading_is_renamed_and_typed() {
         let st = station();
-        let data = json!({"b": "21.37", "c": "48", "batInfo": "3", "status": {"rfLevel": "2"}});
+        let data = json!({"b": "21.37", "c": "48", "d": "1", "batInfo": "3", "online": "1",
+                          "a": "0", "status": {"rfLevel": "2"}});
         let r = shape_reading(&st.devices[0], Some(&data));
         assert_eq!(r["device"], "Salon");
         assert_eq!(r["temperature"], 21.4);
         assert_eq!(r["humidity_pct"], 48.0);
-        assert_eq!(r["rf_level"], "2");
-        assert_eq!(r["battery_level"], "3");
+        assert_eq!(r["rf_level"], 2.0);
+        assert_eq!(r["battery_level"], 3.0);
+        assert_eq!(r["online"], true);
+        assert_eq!(r["alarm"], false);
+        assert_eq!(r["temperature_unit"], "C");
         let none = shape_reading(&st.devices[0], None);
         assert!(none["error"].is_string());
     }
