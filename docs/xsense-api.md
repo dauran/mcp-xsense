@@ -42,7 +42,7 @@ Every call is a `POST /app` with a JSON body: the call's parameters, then five f
 | ✅ | 102007 | yes | `utctimestamp: "0"` | houses: `houseId`, `houseName`, `houseRegion`, `mqttRegion`, `mqttServer`, `loraBand` |
 | ✅ | 102008 | yes | `houseId`, `utctimestamp` | `houseRooms`, `roomSort` |
 | ✅ | 103007 | yes | `houseId`, `utctimestamp` | `stations[]`: `stationId`, `stationName`, `stationSn`, `category` (model, e.g. `SBS50`), `onLine`, `safeMode`, `devices[]` (`deviceId`, `deviceName`, `deviceSn`, `deviceType`, `roomId`), `deviceSort` |
-| ✅ | **104011** | yes | `houseId`, `stationId`, `deviceId`, `lastTime`, `nextToken` (mac order 🔍, see below) | **thermo-hygrometer history, one reading per minute** (what the app's charts use) |
+| ✅ | **104011** | yes | `houseId`, `stationId`, `deviceId`, `lastTime`, `nextToken` (mac order ✅) | **thermo-hygrometer history, one reading per minute** (what the app's charts use) |
 | ✅ | 104020 | yes | `houseId`, `stationId`, `lastTime` (mandatory) | "STH chart history": always `{"dataList": {}}` on an SBS50 + STH51 setup. Probably for stand-alone Wi-Fi thermometers |
 
 `clientSecret` is base64. The real secret is the decoded bytes **minus the first 4 and the last byte**.
@@ -88,7 +88,7 @@ Response:
 - `nextToken` = two UTC `yyyyMMddHHmmss` timestamps: a lower bound (the app uses "now − 1 year") and a cursor. A page holds the calendar month before the cursor; the response's `nextToken` moves the cursor one month back (`…20260201000000` → `…20260101000000`). Empty when there is nothing older.
 - `lastTime`: the app's cache high-water mark. With an empty `nextToken`, the response contains only the readings after `lastTime` and returns the new high-water mark (`lastTime=20261129165600` → `"lastTime": "20261129182400"`, `nextToken: ""`). With a `nextToken`, the cursor wins.
 - Retention: about a year (the app never asks further back).
-- The mac is checked against a fixed parameter order chosen by the backend, not the JSON order (adding an unknown parameter to 104020 gives `errCode 10000998 mac verification failed`). The order used here, `houseId, stationId, deviceId, lastTime, nextToken`, is a guess until confirmed. `mcp-xsense --mac-order mac=<captured> k=v…` tries every order offline.
+- The mac is checked against a fixed parameter order chosen by the backend, not the JSON order (adding an unknown parameter to 104020 gives `errCode 10000998 mac verification failed`). The order is `houseId, stationId, deviceId, lastTime, nextToken` ✅: `mcp-xsense --mac-order` (tries every order offline) reproduced the captured mac with it and only it. The app's v1.44.1 / `7621` and python-xsense's v1.22.0 / `1220` share the same client secret (the parameterless mac matches).
 
 Other errors seen: `10401304` lastTime cannot be empty, `10401306` stationId does not exist.
 

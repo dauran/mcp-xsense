@@ -586,8 +586,8 @@ impl Client {
     }
 }
 
-/// Parameter order of bizCode 104011 used for the mac. The app sends them in another
-/// (unordered) way; the backend checks the mac against its own fixed order.
+/// Parameter order of bizCode 104011 used for the mac (confirmed against a captured app
+/// request). The app's JSON order differs: the backend checks its own fixed order.
 pub const HISTORY_PARAMS: [&str; 5] = ["houseId", "stationId", "deviceId", "lastTime", "nextToken"];
 /// One page per calendar month, the cloud keeps about a year.
 const MAX_HISTORY_PAGES: usize = 14;
