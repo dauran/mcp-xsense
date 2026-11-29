@@ -476,6 +476,7 @@ mod tests {
             category: "SBS50".into(),
             online: Some(true),
             devices: vec![Device {
+                id: "D1".into(),
                 name: "Salon".into(),
                 sn: "AA".into(),
                 kind: "STH51".into(),

@@ -129,34 +129,80 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
     Ok(())
 }
 
-/// `--history [lastTime]`: one raw 104020 page per station. Without a value, try the
-/// plausible `lastTime` encodings of "now" and summarise what each one returns.
+/// `--history [lastTime]`: one raw 104020 page per station for a given `lastTime`.
+/// Without a value, probe which identifiers the endpoint wants: every `lastTime` tried so far
+/// with the base's `stationId` returned an empty `dataList`, so try the first thermometer's
+/// ids in its place, or alongside.
 async fn history(client: &Client, last_time: Option<&str>) -> CliResult {
-    let now = util::now_unix();
-    let compact = |t: i64| util::Utc::from_unix(t).compact();
-    // "Now" returns an empty dataList for every numeric encoding: the cursor most likely
-    // means "after lastTime", so probe points in the past.
-    let candidates: Vec<(&str, String)> = match last_time {
-        Some(v) => vec![("given", v.to_owned())],
-        None => vec![
-            ("zero", "0".to_owned()),
-            ("epoch ms, 1 h ago", ((now - 3600) * 1000).to_string()),
-            ("epoch ms, 24 h ago", ((now - 86_400) * 1000).to_string()),
-            ("epoch s, 24 h ago", (now - 86_400).to_string()),
-            ("utc yyyyMMddHHmmss, 24 h ago", compact(now - 86_400)),
-            ("utc yyyyMMddHHmmss, 7 days ago", compact(now - 7 * 86_400)),
-        ],
-    };
-    for h in client.houses().await? {
+    let houses = client.houses().await?;
+    if let Some(lt) = last_time {
+        for h in houses {
+            for st in h.stations.iter().filter(|s| s.has_thermo()) {
+                eprintln!("\n# {} / lastTime={lt}", st.name);
+                let page = client.sth_history(h, st, lt, None).await?;
+                println!("{}", serde_json::to_string_pretty(&page)?);
+            }
+        }
+        return Ok(());
+    }
+    let day_ago_ms = ((util::now_unix() - 86_400) * 1000).to_string();
+    for h in houses {
         for st in h.stations.iter().filter(|s| s.has_thermo()) {
-            for (label, v) in &candidates {
-                eprintln!("\n# {} / lastTime={v} ({label})", st.name);
-                match client.sth_history(h, st, v, None).await {
-                    Ok(page) if last_time.is_some() => {
-                        println!("{}", serde_json::to_string_pretty(&page)?)
+            let Some(d) = st.devices.iter().find(|d| d.is_thermo()) else {
+                continue;
+            };
+            eprintln!("\n## station {} / device {} ({})", st.name, d.name, d.kind);
+            for lt in ["0", day_ago_ms.as_str()] {
+                let variants: Vec<(&str, Vec<(&str, Value)>)> = vec![
+                    (
+                        "stationId=deviceId",
+                        vec![
+                            ("houseId", json!(h.id)),
+                            ("stationId", json!(d.id)),
+                            ("lastTime", json!(lt)),
+                        ],
+                    ),
+                    (
+                        "stationId=deviceSn",
+                        vec![
+                            ("houseId", json!(h.id)),
+                            ("stationId", json!(d.sn)),
+                            ("lastTime", json!(lt)),
+                        ],
+                    ),
+                    (
+                        "stationId=stationSn",
+                        vec![
+                            ("houseId", json!(h.id)),
+                            ("stationId", json!(st.sn)),
+                            ("lastTime", json!(lt)),
+                        ],
+                    ),
+                    (
+                        "stationId + deviceId",
+                        vec![
+                            ("houseId", json!(h.id)),
+                            ("stationId", json!(st.id)),
+                            ("deviceId", json!(d.id)),
+                            ("lastTime", json!(lt)),
+                        ],
+                    ),
+                    (
+                        "stationId + deviceSn",
+                        vec![
+                            ("houseId", json!(h.id)),
+                            ("stationId", json!(st.id)),
+                            ("deviceSn", json!(d.sn)),
+                            ("lastTime", json!(lt)),
+                        ],
+                    ),
+                ];
+                for (label, params) in variants {
+                    eprintln!("# {label}, lastTime={lt}");
+                    match client.call("104020", &params).await {
+                        Ok(page) => println!("{}", summarise_page(&page)),
+                        Err(e) => println!("error: {e}"),
                     }
-                    Ok(page) => println!("{}", summarise_page(&page)),
-                    Err(e) => println!("error: {e}"),
                 }
             }
         }

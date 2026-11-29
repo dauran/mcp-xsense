@@ -99,6 +99,8 @@ pub struct Station {
 
 #[derive(Debug, Clone)]
 pub struct Device {
+    /// Internal id (`deviceId`), needed by some history calls. Never shown to the model.
+    pub id: String,
     pub name: String,
     pub sn: String,
     pub kind: String,
@@ -647,6 +649,7 @@ fn parse_stations(v: &Value, rooms: &[(String, String)]) -> Vec<Station> {
                 .flatten()
                 .filter_map(|d| {
                     Some(Device {
+                        id: str_field(d, "deviceId").unwrap_or_default(),
                         sn: str_field(d, "deviceSn")?,
                         name: str_field(d, "deviceName").unwrap_or_default(),
                         kind: str_field(d, "deviceType").unwrap_or_default(),
