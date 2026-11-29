@@ -1,0 +1,54 @@
+{
+  "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-latest.schema.json",
+  "manifest_version": "0.3",
+  "name": "mcp-xsense",
+  "display_name": "X-Sense",
+  "version": "0.1.0",
+  "description": "X-Sense thermo-hygrometers: live temperature and humidity, and their history.",
+  "long_description": "Local MCP server for the X-Sense Home Security cloud (the app's backend). Lists your base stations and devices, reads the live temperature/humidity of STH51/STH0A/STH0B thermo-hygrometers and their chart history. Read-only.",
+  "author": {
+    "name": "Arnaud Jeulin",
+    "email": "arnaud@dauran.com",
+    "url": "https://github.com/dauran"
+  },
+  "homepage": "https://github.com/dauran/mcp-xsense",
+  "documentation": "https://github.com/dauran/mcp-xsense#readme",
+  "support": "https://github.com/dauran/mcp-xsense/issues",
+  "license": "MIT",
+  "keywords": ["xsense", "thermometer", "hygrometer", "temperature", "humidity"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/mcp-xsense",
+    "mcp_config": {
+      "command": "${__dirname}/server/mcp-xsense",
+      "args": [],
+      "env": {
+        "XSENSE_ACCOUNT": "${user_config.account}",
+        "XSENSE_PASSWORD": "${user_config.password}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "list_devices", "description": "Houses, base stations and paired devices" },
+    { "name": "get_current", "description": "Live temperature (°C) and humidity (%) of the thermo-hygrometers" },
+    { "name": "get_temperature_history", "description": "Temperature and humidity history (the app's charts)" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin"]
+  },
+  "user_config": {
+    "account": {
+      "type": "string",
+      "title": "X-Sense account",
+      "description": "E-mail of the X-Sense account to use. Prefer a secondary account the devices are shared with: logging in here can sign the app out.",
+      "required": true
+    },
+    "password": {
+      "type": "string",
+      "title": "Password",
+      "description": "Stored by Claude Desktop in the macOS keychain. Leave empty to use the keychain item created with: security add-generic-password -s mcp-xsense -a <account> -w",
+      "sensitive": true,
+      "required": false
+    }
+  }
+}
