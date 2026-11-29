@@ -87,7 +87,7 @@ Response:
 - `dataList`: **UTC** day `yyyyMMdd` → readings `HHMMSS,°C,%RH`, newest first, **one per minute**. A month is ~890 KB.
 - `nextToken` = two UTC `yyyyMMddHHmmss` timestamps: a lower bound (the app uses "now − 1 year") and a cursor. A page holds the calendar month before the cursor; the response's `nextToken` moves the cursor one month back (`…20260201000000` → `…20260101000000`). Empty when there is nothing older.
 - `lastTime`: the app's cache high-water mark. With an empty `nextToken`, the response contains only the readings after `lastTime` and returns the new high-water mark (`lastTime=20261129165600` → `"lastTime": "20261129182400"`, `nextToken: ""`). With a `nextToken`, the cursor wins.
-- Month paging ✅: `--history cave 2200` (≈ 92 days) took 4 requests and returned 131 985 readings from 2026-08-30 05:12, i.e. the requested lower bound, one reading per minute without gaps.
+- Month paging ✅: `--history <device> 2200` (≈ 92 days) took 4 requests and returned 131 985 readings from 2026-08-30 05:12, i.e. the requested lower bound, one reading per minute without gaps.
 - Retention: about a year (the app never asks further back).
 - The mac is checked against a fixed parameter order chosen by the backend, not the JSON order (adding an unknown parameter to 104020 gives `errCode 10000998 mac verification failed`). The order is `houseId, stationId, deviceId, lastTime, nextToken` ✅: `mcp-xsense --mac-order` (tries every order offline) reproduced the captured mac with it and only it. The app's v1.44.1 / `7621` and python-xsense's v1.22.0 / `1220` share the same client secret (the parameterless mac matches).
 

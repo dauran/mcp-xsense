@@ -99,7 +99,7 @@ All tools are read-only.
 
 ```sh
 mcp-xsense --call 102007 utctimestamp=0             # any bizCode, params sent as strings, in order
-mcp-xsense --history cave 48                         # summary + hourly rows of one thermometer
+mcp-xsense --history <device> 48                     # summary + hourly rows of one thermometer
 mcp-xsense --mac-order mac=<hex> houseId=… stationId=… # find the parameter order of a captured mac
 mcp-xsense --shadow 2nd_mainpage                     # raw IoT shadow of every station
 ```
