@@ -104,6 +104,24 @@ mcp-xsense --mac-order mac=<hex> houseId=… stationId=… # find the parameter 
 mcp-xsense --shadow 2nd_mainpage                     # raw IoT shadow of every station
 ```
 
+## Use it as a library
+
+The crate is also a library (`mcp_xsense`): the same client and tools, without the stdio transport. A host such as an app builds the configuration itself, with the password it keeps in its own secret store, and runs the tools by name:
+
+```rust
+use mcp_xsense::{client::Client, config::Config, server::XSenseServer};
+
+let cfg = Config {
+    account: Some("you+ha@example.com".to_owned()),
+    password: Some(password_from_your_keychain),
+    ..Config::default()
+};
+let server = XSenseServer::new(Client::new(cfg)?);
+let json = server.call("get_current", "{}").await?;
+```
+
+Nothing is read from the environment and `/usr/bin/security` is never run on that path. `mcp-xsense --tool <name> ['<json>']` runs the same call from a terminal.
+
 ## Environment
 
 | Variable | Default | |

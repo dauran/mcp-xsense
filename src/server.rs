@@ -63,6 +63,25 @@ impl XSenseServer {
             tool_router: Self::tools(),
         }
     }
+
+    /// Run a tool by name with its arguments as a JSON object and return what an MCP client
+    /// would get, without the MCP transport: for `--tool` and for hosts that embed the
+    /// library.
+    pub async fn call(&self, name: &str, arguments: &str) -> ToolResult {
+        fn parse<T: serde::de::DeserializeOwned>(arguments: &str) -> Result<Parameters<T>, String> {
+            serde_json::from_str(arguments)
+                .map(Parameters)
+                .map_err(|e| format!("arguments: {e}"))
+        }
+        match name {
+            "list_devices" => self.list_devices().await,
+            "get_current" => self.get_current(parse(arguments)?).await,
+            "get_temperature_history" => self.get_temperature_history(parse(arguments)?).await,
+            other => Err(format!(
+                "unknown tool '{other}' (list_devices, get_current, get_temperature_history)"
+            )),
+        }
+    }
 }
 
 fn to_json(v: &Value) -> ToolResult {
@@ -421,6 +440,16 @@ fn normalise_time(v: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn call_refuses_unknown_tools_and_bad_arguments() {
+        // Neither answer needs the network: the dispatch decides before any request.
+        let server = XSenseServer::new(Client::new(crate::config::Config::default()).unwrap());
+        let e = server.call("nope", "{}").await.unwrap_err();
+        assert!(e.contains("unknown tool 'nope'"), "{e}");
+        let e = server.call("get_current", "{").await.unwrap_err();
+        assert!(e.starts_with("arguments:"), "{e}");
+    }
 
     fn station() -> Station {
         Station {
