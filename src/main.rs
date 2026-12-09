@@ -1,17 +1,8 @@
 //! mcp-xsense: a small local MCP server (stdio) for the X-Sense Home Security cloud.
 
-mod client;
-mod config;
-mod history;
-mod server;
-mod sigv4;
-mod srp;
-mod util;
-
+use mcp_xsense::{client::Client, config::Config, history, server, server::XSenseServer, util};
 use rmcp::{ServiceExt, transport::stdio};
 use serde_json::{Value, json};
-
-use crate::{client::Client, config::Config, server::XSenseServer};
 
 const HELP: &str = concat!(
     "mcp-xsense ",
@@ -29,6 +20,7 @@ Environment:\n\
   XSENSE_TIMEOUT_SECS      HTTP timeout (default: 20)\n\n\
 Options:\n\
   --check                  log in, list devices, print live readings and the last hour of history\n\
+  --tool <name> [json]     run one tool and print what an MCP client would get\n\
   --call <bizCode> [k=v]…  raw business API call, prints reData (reverse-engineering aid)\n\
   --shadow [page]          raw shadow document of every station (default page: 2nd_mainpage)\n\
   --history <device> [h]   history summary + hourly rows of one thermometer (default: 24 h)\n\
@@ -58,7 +50,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if a.starts_with('-')
                 && !matches!(
                     a,
-                    "--check" | "--call" | "--shadow" | "--history" | "--mac-order"
+                    "--check" | "--tool" | "--call" | "--shadow" | "--history" | "--mac-order"
                 ) =>
         {
             return Err(format!("unknown option {a} (see --help)").into());
@@ -84,6 +76,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let client = Client::new(Config::from_env())?;
         match args.first().map(String::as_str) {
             Some("--check") => check(&client).await,
+            Some("--tool") => {
+                let name = args.get(1).ok_or("--tool needs a tool name")?;
+                let arguments = args.get(2).map_or("{}", String::as_str);
+                println!("{}", XSenseServer::new(client).call(name, arguments).await?);
+                Ok(())
+            }
             Some("--call") => call(&client, &args[1..]).await,
             Some("--shadow") => shadow(&client, args.get(1).map_or("2nd_mainpage", |s| s)).await,
             Some("--history") => history(&client, &args[1..]).await,

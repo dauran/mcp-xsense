@@ -24,11 +24,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "macros", "io-std", "sync", "time"] }
 
-# macOS: native TLS (Security.framework) keeps the binary small and avoids bundling a crypto stack.
-[target.'cfg(target_os = "macos")'.dependencies]
+# Apple platforms (macOS, iOS): native TLS (Security.framework) keeps the binary small and
+# avoids bundling a crypto stack.
+[target.'cfg(target_vendor = "apple")'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [profile.release]
